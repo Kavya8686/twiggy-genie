@@ -10,3 +10,6 @@ policy before Uvicorn starts; Linux keeps its default event loop.
 
 Check database connectivity with `uv run python -m scripts.check_db` from the
 `backend` directory. The script runs `SELECT 1` and prints only its result.
+
+Seed or refresh the restaurant and dish data idempotently with
+`uv run python -m app.db.seed` from the `backend` directory.
