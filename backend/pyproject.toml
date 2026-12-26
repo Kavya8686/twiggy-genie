@@ -18,6 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
+twiggy-genie = "app.__main__:main"
 
 [dependency-groups]
 dev = [
