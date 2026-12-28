@@ -40,8 +40,8 @@ class Profile(BaseModel):
     diet: Diet
     allergens: list[str] = []
     city: str
-    lat: float
-    lng: float
+    lat: float | None = None
+    lng: float | None = None
     budget: float
 
     @field_validator("diet", mode="before")
