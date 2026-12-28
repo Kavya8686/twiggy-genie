@@ -1,11 +1,14 @@
 """Pure diet and allergen safety policy."""
 
 from collections.abc import Iterable, Mapping
+from datetime import datetime, time
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
+INDIA_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 CANONICAL_ALLERGENS = frozenset(
     {
@@ -127,6 +130,47 @@ def allergens_blocked(
         return frozenset()
     dish = normalize_allergens(dish_allergens)
     return profile & dish
+
+
+def is_restaurant_open(
+    restaurant: object,
+    now: datetime,
+    enforce_hours: bool,
+) -> bool:
+    """Return whether a restaurant is open at the supplied time."""
+
+    if _field(restaurant, "is_open") is not True:
+        return False
+    if not enforce_hours:
+        return True
+
+    open_time = _field(restaurant, "open_time")
+    close_time = _field(restaurant, "close_time")
+    if not isinstance(open_time, time) or not isinstance(close_time, time):
+        return False
+
+    local_now = now.replace(tzinfo=INDIA_TIMEZONE) if now.tzinfo is None else now.astimezone(
+        INDIA_TIMEZONE,
+    )
+    current_time = local_now.time()
+
+    if open_time == close_time:
+        return False
+    if open_time < close_time:
+        return open_time <= current_time < close_time
+    return current_time >= open_time or current_time < close_time
+
+
+def restaurant_block_reason(
+    restaurant: object,
+    now: datetime,
+    enforce_hours: bool,
+) -> str | None:
+    if _field(restaurant, "is_open") is not True:
+        return "restaurant: marked closed"
+    if enforce_hours and not is_restaurant_open(restaurant, now, enforce_hours=True):
+        return "restaurant: outside opening hours or hours are unknown"
+    return None
 
 
 def get_block_reason(dish: object, profile: Profile) -> str | None:

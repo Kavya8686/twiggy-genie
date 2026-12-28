@@ -1,14 +1,18 @@
+from datetime import UTC, datetime, time
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
+from app.config import Settings
 from app.core.policy import (
     CANONICAL_ALLERGENS,
     Profile,
     dish_block_reason,
     is_dish_allowed,
+    is_restaurant_open,
     normalize_allergens,
+    restaurant_block_reason,
 )
 
 
@@ -139,3 +143,109 @@ def test_dict_dish_is_supported() -> None:
     dish = {"veg_type": "veg", "jain_friendly": False, "allergens": []}
 
     assert is_dish_allowed(dish, profile)
+
+
+def make_restaurant(
+    open_time: time = time(9),
+    close_time: time = time(18),
+    is_open: bool = True,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        is_open=is_open,
+        open_time=open_time,
+        close_time=close_time,
+    )
+
+
+@pytest.mark.parametrize(
+    ("current_time", "expected"),
+    [
+        (time(8, 59, 59), False),
+        (time(9), True),
+        (time(17, 59, 59), True),
+        (time(18), False),
+    ],
+)
+def test_regular_opening_hours_boundaries(current_time: time, expected: bool) -> None:
+    now = datetime.combine(datetime(2026, 1, 1).date(), current_time)
+
+    assert is_restaurant_open(make_restaurant(), now, enforce_hours=True) is expected
+
+
+@pytest.mark.parametrize(
+    ("current_time", "expected"),
+    [
+        (time(17, 59, 59), False),
+        (time(18), True),
+        (time(23, 59), True),
+        (time(0), True),
+        (time(1, 59, 59), True),
+        (time(2), False),
+    ],
+)
+def test_overnight_opening_hours_include_midnight(
+    current_time: time,
+    expected: bool,
+) -> None:
+    now = datetime.combine(datetime(2026, 1, 1).date(), current_time)
+    restaurant = make_restaurant(time(18), time(2))
+
+    assert is_restaurant_open(restaurant, now, enforce_hours=True) is expected
+
+
+def test_aware_clock_is_converted_to_india_time() -> None:
+    restaurant = make_restaurant(time(9), time(18))
+    utc_clock = datetime(2026, 1, 1, 3, 30, tzinfo=UTC)
+
+    assert is_restaurant_open(restaurant, utc_clock, enforce_hours=True)
+
+
+def test_closed_flag_blocks_even_when_hours_are_disabled() -> None:
+    restaurant = make_restaurant(is_open=False)
+    now = datetime(2026, 1, 1, 12)
+
+    assert not is_restaurant_open(restaurant, now, enforce_hours=False)
+    assert restaurant_block_reason(restaurant, now, enforce_hours=False) == (
+        "restaurant: marked closed"
+    )
+
+
+def test_disabling_hours_bypasses_time_check_when_restaurant_is_open() -> None:
+    restaurant = make_restaurant()
+    now = datetime(2026, 1, 1, 20)
+
+    assert is_restaurant_open(restaurant, now, enforce_hours=False)
+    assert is_restaurant_open(restaurant, now, enforce_hours=True) is False
+
+
+def test_missing_hours_block_when_enforcement_is_enabled() -> None:
+    restaurant = SimpleNamespace(is_open=True)
+    now = datetime(2026, 1, 1, 12)
+
+    assert not is_restaurant_open(restaurant, now, enforce_hours=True)
+    assert restaurant_block_reason(restaurant, now, enforce_hours=True) == (
+        "restaurant: outside opening hours or hours are unknown"
+    )
+
+
+def test_equal_open_and_close_times_mean_closed() -> None:
+    restaurant = make_restaurant(time(9), time(9))
+    now = datetime(2026, 1, 1, 9)
+
+    assert not is_restaurant_open(restaurant, now, enforce_hours=True)
+
+
+def test_enforce_hours_setting_defaults_to_true(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ENFORCE_HOURS", raising=False)
+
+    settings = Settings(database_url="postgresql://example", _env_file=None)
+
+    assert settings.enforce_hours is True
+
+
+def test_enforce_hours_setting_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENFORCE_HOURS", "false")
+
+    settings = Settings(database_url="postgresql://example", _env_file=None)
+
+    assert settings.enforce_hours is False

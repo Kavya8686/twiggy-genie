@@ -7,6 +7,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 class Settings(BaseSettings):
     database_url: str
+    enforce_hours: bool = True
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
