@@ -1,0 +1,190 @@
+"""Pure diet and allergen safety policy."""
+
+from collections.abc import Iterable, Mapping
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, field_validator
+
+Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
+
+CANONICAL_ALLERGENS = frozenset(
+    {
+        "peanut",
+        "tree_nut",
+        "dairy",
+        "gluten",
+        "soy",
+        "egg",
+        "shellfish",
+        "fish",
+    },
+)
+
+ALLERGEN_SYNONYMS = {
+    "nuts": ("peanut", "tree_nut"),
+    "milk": ("dairy",),
+    "lactose": ("dairy",),
+    "wheat": ("gluten",),
+    "prawn": ("shellfish",),
+    "crab": ("shellfish",),
+    "eggs": ("egg",),
+}
+
+
+class Profile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    diet: Diet
+    allergens: list[str] = []
+    city: str
+    lat: float
+    lng: float
+    budget: float
+
+    @field_validator("diet", mode="before")
+    @classmethod
+    def normalize_diet(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().casefold()
+        return value
+
+    @field_validator("allergens", mode="before")
+    @classmethod
+    def normalize_profile_allergens(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, Iterable):
+            raise TypeError("allergens must be a list of allergen names")
+        return sorted(normalize_allergens(value))
+
+
+def normalize_allergens(allergens: Iterable[str]) -> frozenset[str]:
+    """Normalize allergen names and raise on unknown names or synonyms."""
+
+    normalized: set[str] = set()
+    unknown: set[str] = set()
+
+    for raw_name in allergens:
+        if not isinstance(raw_name, str):
+            unknown.add(str(raw_name))
+            continue
+
+        name = raw_name.strip().casefold()
+        if name in ALLERGEN_SYNONYMS:
+            normalized.update(ALLERGEN_SYNONYMS[name])
+        elif name in CANONICAL_ALLERGENS:
+            normalized.add(name)
+        else:
+            unknown.add(name or "<empty>")
+
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ValueError(f"unknown allergen: {names}")
+
+    return frozenset(normalized)
+
+
+def diet_allows(diet: str, veg_type: str, jain_friendly: bool | None = None) -> bool:
+    """Return whether a dish type is compatible with a diet."""
+
+    normalized_diet = diet.strip().casefold()
+    normalized_veg_type = veg_type.strip().casefold()
+
+    if normalized_veg_type not in {"veg", "egg", "nonveg"}:
+        return False
+
+    if normalized_diet == "veg":
+        return normalized_veg_type == "veg"
+    if normalized_diet == "jain":
+        return normalized_veg_type == "veg" and jain_friendly is True
+    if normalized_diet == "eggetarian":
+        return normalized_veg_type in {"veg", "egg"}
+    return normalized_diet == "nonveg"
+
+
+def _field(dish: object, name: str, default: object = None) -> object:
+    if isinstance(dish, Mapping):
+        return dish.get(name, default)
+    return getattr(dish, name, default)
+
+
+def _swap_profile_dish_if_needed(dish: object, profile: object) -> tuple[object, object]:
+    if isinstance(dish, Profile) and not isinstance(profile, Profile):
+        return profile, dish
+    return dish, profile
+
+
+def allergens_blocked(
+    dish_allergens: Iterable[str] | None,
+    profile_allergens: Iterable[str],
+) -> frozenset[str]:
+    """Return canonical profile allergens that occur in a dish."""
+
+    profile = normalize_allergens(profile_allergens)
+    if dish_allergens is None:
+        return frozenset()
+    dish = normalize_allergens(dish_allergens)
+    return profile & dish
+
+
+def get_block_reason(dish: object, profile: Profile) -> str | None:
+    """Return a human-readable block reason, or None when the dish is safe."""
+
+    dish, profile = _swap_profile_dish_if_needed(dish, profile)
+
+    veg_type_value = _field(dish, "veg_type")
+    jain_friendly = _field(dish, "jain_friendly")
+
+    if not isinstance(veg_type_value, str):
+        return "diet: veg_type is missing or unknown"
+
+    veg_type = veg_type_value.strip().casefold()
+    diet = profile.diet
+
+    if not diet_allows(diet, veg_type, jain_friendly if isinstance(jain_friendly, bool) else None):
+        if diet == "jain" and veg_type == "veg" and jain_friendly is not True:
+            return "diet: Jain-friendly status is missing or false"
+        if diet == "veg":
+            return "diet: dish is not vegetarian"
+        if diet == "jain":
+            return "diet: dish is not Jain-friendly"
+        if diet == "eggetarian":
+            return "diet: dish is not vegetarian or egg-based"
+        if veg_type not in {"veg", "egg", "nonveg"}:
+            return f"diet: unknown veg_type {veg_type!r}"
+        return f"diet: incompatible with {diet}"
+
+    allergen_values = _field(dish, "allergens", None)
+    profile_allergens = normalize_allergens(profile.allergens)
+
+    if profile_allergens:
+        if allergen_values is None:
+            return "allergen: dish allergen information is missing"
+
+        blocked = allergens_blocked(allergen_values, profile_allergens)
+        if blocked:
+            names = ", ".join(sorted(blocked))
+            return f"allergen: contains {names}"
+
+    if "egg" in profile_allergens and veg_type == "egg":
+        return "allergen: egg allergy blocks egg dishes"
+
+    return None
+
+
+def dish_block_reason(dish: object, profile: Profile) -> str | None:
+    return get_block_reason(dish, profile)
+
+
+def block_reason(dish: object, profile: Profile) -> str | None:
+    return get_block_reason(dish, profile)
+
+
+def is_dish_allowed(dish: object, profile: Profile) -> bool:
+    return get_block_reason(dish, profile) is None
+
+
+def is_allowed(dish: object, profile: Profile) -> bool:
+    return is_dish_allowed(dish, profile)
