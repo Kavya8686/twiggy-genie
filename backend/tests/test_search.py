@@ -12,6 +12,7 @@ from app.core.search import (
     SearchFilters,
     _no_results_reason,
     _profile_with_excluded_allergens,
+    get_menu,
     search,
 )
 from app.db.models import Dish, Restaurant
@@ -23,6 +24,62 @@ FIXED_NOW = datetime(2026, 1, 15, 13, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 def run_search(profile: Profile, filters: SearchFilters):
     configure_event_loop_policy()
     return asyncio.run(search(profile, filters, FIXED_NOW))
+
+
+def run_menu(profile: Profile, restaurant_id: str, now: datetime = FIXED_NOW):
+    configure_event_loop_policy()
+    return asyncio.run(get_menu(profile, restaurant_id, now))
+
+
+def test_menu_returns_fixed_time_safety_flags_and_eta(monkeypatch) -> None:
+    monkeypatch.setattr("app.core.search.settings.enforce_hours", True)
+    profile = Profile(
+        diet="veg",
+        allergens=["peanut"],
+        city="Bengaluru",
+        lat=13.04221,
+        lng=77.61355,
+        budget=500,
+    )
+
+    response = run_menu(profile, "R001")
+
+    assert response.restaurant_name == "Chaat Hub 1"
+    assert response.is_open
+    assert response.reason is None
+    assert response.dishes
+    assert all(
+        set(dish.model_dump()) == {
+            "dish_id",
+            "dish_name",
+            "price",
+            "eta",
+            "spice_level",
+            "veg_type",
+            "jain_friendly",
+            "allergens",
+            "is_safe",
+            "block_reason",
+        }
+        for dish in response.dishes
+    )
+    assert "description" not in response.model_dump()
+    assert response.model_dump()["dishes"][0]["eta"] == 10
+    assert any(not dish.is_safe and dish.block_reason for dish in response.dishes)
+
+
+def test_menu_marks_dishes_unavailable_outside_restaurant_hours(monkeypatch) -> None:
+    monkeypatch.setattr("app.core.search.settings.enforce_hours", True)
+    profile = Profile(diet="nonveg", city="Bengaluru", budget=500)
+    before_opening = FIXED_NOW.replace(hour=8)
+
+    response = run_menu(profile, "R001", before_opening)
+
+    assert not response.is_open
+    assert response.reason == "restaurant: outside opening hours or hours are unknown"
+    assert response.dishes
+    assert all(not dish.is_safe for dish in response.dishes)
+    assert all(dish.block_reason == response.reason for dish in response.dishes)
 
 
 def test_bengaluru_search_returns_safe_matching_dishes() -> None:

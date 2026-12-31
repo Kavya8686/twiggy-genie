@@ -79,6 +79,28 @@ class SearchResponse(BaseModel):
     reason: str | None = None
 
 
+class MenuDish(BaseModel):
+    dish_id: str
+    dish_name: str
+    price: int
+    eta: int
+    spice_level: int
+    veg_type: str
+    jain_friendly: bool
+    allergens: list[str]
+    is_safe: bool
+    block_reason: str | None
+
+
+class MenuResponse(BaseModel):
+    restaurant_id: str | None = None
+    restaurant_name: str | None = None
+    cuisine: str | None = None
+    is_open: bool = False
+    dishes: list[MenuDish]
+    reason: str | None = None
+
+
 @dataclass(frozen=True)
 class _Candidate:
     dish_id: str
@@ -191,6 +213,121 @@ def _no_results_reason(
             "safety rules are not relaxed."
         )
     return f"No results. {label} removed the most ({count} dishes)."
+
+
+async def get_menu(
+    profile: Profile,
+    restaurant_id: str,
+    now: datetime,
+) -> MenuResponse:
+    """Return a restaurant's menu with diet, allergen, opening, and ETA details."""
+
+    city = profile.city.strip()
+    city_key = city.casefold()
+    async with async_session_factory() as session:
+        restaurant = (
+            await session.execute(
+                select(
+                    Restaurant.id.label("restaurant_id"),
+                    Restaurant.name.label("restaurant_name"),
+                    Restaurant.cuisine.label("cuisine"),
+                    Restaurant.lat.label("restaurant_lat"),
+                    Restaurant.lng.label("restaurant_lng"),
+                    Restaurant.is_open.label("restaurant_is_open"),
+                    Restaurant.open_time.label("open_time"),
+                    Restaurant.close_time.label("close_time"),
+                ).where(
+                    Restaurant.id == restaurant_id,
+                    func.lower(Restaurant.city) == city_key,
+                )
+            )
+        ).mappings().one_or_none()
+
+        if restaurant is None:
+            return MenuResponse(
+                dishes=[],
+                reason=f"Restaurant {restaurant_id} not found in {city}.",
+            )
+
+        dish_rows = (
+            await session.execute(
+                select(
+                    Dish.id.label("dish_id"),
+                    Dish.name.label("dish_name"),
+                    Dish.price.label("price"),
+                    Dish.veg_type.label("veg_type"),
+                    Dish.jain_friendly.label("jain_friendly"),
+                    Dish.spice_level.label("spice_level"),
+                    Dish.allergens.label("allergens"),
+                    Dish.prep_minutes.label("prep_minutes"),
+                )
+                .where(Dish.restaurant_id == restaurant_id)
+                .order_by(Dish.id)
+            )
+        ).mappings().all()
+
+        if profile.lat is None or profile.lng is None:
+            average_latitude, average_longitude = (
+                await session.execute(
+                    select(func.avg(Restaurant.lat), func.avg(Restaurant.lng)).where(
+                        func.lower(Restaurant.city) == city_key,
+                    )
+                )
+            ).one()
+            if average_latitude is None or average_longitude is None:
+                return MenuResponse(
+                    restaurant_id=restaurant["restaurant_id"],
+                    restaurant_name=restaurant["restaurant_name"],
+                    cuisine=restaurant["cuisine"],
+                    dishes=[],
+                    reason=f"No restaurant coordinates found in {city}.",
+                )
+            customer_lat, customer_lng = average_latitude, average_longitude
+        else:
+            customer_lat, customer_lng = profile.lat, profile.lng
+
+    restaurant_reason = restaurant_block_reason(
+        {
+            "is_open": restaurant["restaurant_is_open"],
+            "open_time": restaurant["open_time"],
+            "close_time": restaurant["close_time"],
+        },
+        now,
+        enforce_hours=settings.enforce_hours,
+    )
+    dishes = []
+    for row in dish_rows:
+        block_reason = restaurant_reason or get_block_reason(row, profile)
+        dishes.append(
+            MenuDish(
+                dish_id=row["dish_id"],
+                dish_name=row["dish_name"],
+                price=row["price"],
+                eta=estimate_eta_minutes(
+                    row["prep_minutes"],
+                    restaurant["restaurant_lat"],
+                    restaurant["restaurant_lng"],
+                    customer_lat,
+                    customer_lng,
+                ),
+                spice_level=row["spice_level"],
+                veg_type=row["veg_type"],
+                jain_friendly=row["jain_friendly"],
+                allergens=row["allergens"] or [],
+                is_safe=block_reason is None,
+                block_reason=block_reason,
+            ),
+        )
+
+    return MenuResponse(
+        restaurant_id=restaurant["restaurant_id"],
+        restaurant_name=restaurant["restaurant_name"],
+        cuisine=restaurant["cuisine"],
+        is_open=restaurant_reason is None,
+        dishes=dishes,
+        reason=restaurant_reason
+        or (f"No dishes found in {restaurant['restaurant_name']}." if not dishes else None),
+    )
 
 
 async def search(
