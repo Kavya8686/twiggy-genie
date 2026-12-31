@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.eta import estimate_eta_minutes
@@ -19,6 +21,16 @@ from app.core.policy import (
 )
 from app.db.models import Dish, Restaurant
 from app.db.session import async_session_factory
+
+
+@asynccontextmanager
+async def _session_scope(session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
+    if session is not None:
+        yield session
+        return
+
+    async with async_session_factory() as owned_session:
+        yield owned_session
 
 
 class SearchFilters(BaseModel):
@@ -215,18 +227,35 @@ def _no_results_reason(
     return f"No results. {label} removed the most ({count} dishes)."
 
 
+async def city_exists(city: str, session: AsyncSession | None = None) -> bool:
+    """Return whether the database contains a restaurant in the supplied city."""
+
+    city_key = city.strip().casefold()
+    if not city_key:
+        return False
+
+    query = (
+        select(Restaurant.id)
+        .where(func.lower(Restaurant.city) == city_key)
+        .limit(1)
+    )
+    async with _session_scope(session) as db_session:
+        return (await db_session.execute(query)).scalar_one_or_none() is not None
+
+
 async def get_menu(
     profile: Profile,
     restaurant_id: str,
     now: datetime,
+    session: AsyncSession | None = None,
 ) -> MenuResponse:
     """Return a restaurant's menu with diet, allergen, opening, and ETA details."""
 
     city = profile.city.strip()
     city_key = city.casefold()
-    async with async_session_factory() as session:
+    async with _session_scope(session) as db_session:
         restaurant = (
-            await session.execute(
+            await db_session.execute(
                 select(
                     Restaurant.id.label("restaurant_id"),
                     Restaurant.name.label("restaurant_name"),
@@ -250,7 +279,7 @@ async def get_menu(
             )
 
         dish_rows = (
-            await session.execute(
+            await db_session.execute(
                 select(
                     Dish.id.label("dish_id"),
                     Dish.name.label("dish_name"),
@@ -268,7 +297,7 @@ async def get_menu(
 
         if profile.lat is None or profile.lng is None:
             average_latitude, average_longitude = (
-                await session.execute(
+                await db_session.execute(
                     select(func.avg(Restaurant.lat), func.avg(Restaurant.lng)).where(
                         func.lower(Restaurant.city) == city_key,
                     )
@@ -334,6 +363,7 @@ async def search(
     profile: Profile,
     filters: SearchFilters,
     now: datetime,
+    session: AsyncSession | None = None,
 ) -> SearchResponse:
     """Search safe dishes in the profile's city using read-only queries."""
 
@@ -367,9 +397,11 @@ async def search(
         func.avg(Restaurant.lng),
     ).where(func.lower(Restaurant.city) == city_key)
 
-    async with async_session_factory() as session:
-        rows = (await session.execute(query)).mappings().all()
-        average_latitude, average_longitude = (await session.execute(city_coordinates)).one()
+    async with _session_scope(session) as db_session:
+        rows = (await db_session.execute(query)).mappings().all()
+        average_latitude, average_longitude = (
+            await db_session.execute(city_coordinates)
+        ).one()
 
     if not rows:
         return SearchResponse(
