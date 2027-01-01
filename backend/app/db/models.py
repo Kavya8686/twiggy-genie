@@ -1,8 +1,10 @@
-from datetime import time
+from datetime import datetime, time
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -12,6 +14,7 @@ from sqlalchemy import (
     Time,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -24,7 +27,9 @@ class Restaurant(Base):
     __table_args__ = (
         CheckConstraint("lat >= -90 AND lat <= 90", name="ck_restaurants_lat_range"),
         CheckConstraint("lng >= -180 AND lng <= 180", name="ck_restaurants_lng_range"),
-        CheckConstraint("rating >= 0 AND rating <= 5", name="ck_restaurants_rating_range"),
+        CheckConstraint(
+            "rating >= 0 AND rating <= 5", name="ck_restaurants_rating_range"
+        ),
         CheckConstraint("price_band > 0", name="ck_restaurants_price_band_positive"),
         Index("ix_restaurants_city", "city"),
     )
@@ -76,3 +81,65 @@ class Dish(Base):
     allergens: Mapped[list[str]] = mapped_column(ARRAY(Text))
     prep_minutes: Mapped[int] = mapped_column(Integer)
     rating: Mapped[float] = mapped_column(Float)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    email: Mapped[str] = mapped_column(String, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String)
+    is_eval: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
+
+
+class Profile(Base):
+    __tablename__ = "profiles"
+    __table_args__ = (
+        CheckConstraint(
+            "lat IS NULL OR (lat >= -90 AND lat <= 90)", name="ck_profiles_lat_range"
+        ),
+        CheckConstraint(
+            "lng IS NULL OR (lng >= -180 AND lng <= 180)", name="ck_profiles_lng_range"
+        ),
+        CheckConstraint(
+            "budget IS NULL OR budget >= 0", name="ck_profiles_budget_nonnegative"
+        ),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    diet: Mapped[str | None] = mapped_column(String, nullable=True)
+    allergens: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
+    city: Mapped[str | None] = mapped_column(String, nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    budget: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ApiToken(Base):
+    __tablename__ = "api_tokens"
+    __table_args__ = (
+        Index("ix_api_tokens_user_id", "user_id"),
+        Index("ix_api_tokens_expires_at", "expires_at"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
