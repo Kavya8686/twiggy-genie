@@ -7,6 +7,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 class Settings(BaseSettings):
     database_url: str
+    jwt_secret: str | None = None
+    environment: str = "development"
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
