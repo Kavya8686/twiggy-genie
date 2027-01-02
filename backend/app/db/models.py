@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     Time,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -143,3 +144,58 @@ class ApiToken(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+
+
+class Cart(Base):
+    __tablename__ = "carts"
+    __table_args__ = (
+        CheckConstraint("version >= 0", name="ck_carts_version_nonnegative"),
+        Index(
+            "uq_carts_one_active_per_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_active = true"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    restaurant_id: Mapped[str | None] = mapped_column(
+        String,
+        ForeignKey("restaurants.id"),
+        nullable=True,
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+
+
+class CartItem(Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (
+        CheckConstraint(
+            "quantity >= 1 AND quantity <= 20",
+            name="ck_cart_items_quantity_range",
+        ),
+    )
+
+    cart_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("carts.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    dish_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("dishes.id"),
+        primary_key=True,
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
