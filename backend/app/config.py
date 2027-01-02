@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret: str | None = None
     environment: str = "development"
+    enforce_hours: bool = True
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

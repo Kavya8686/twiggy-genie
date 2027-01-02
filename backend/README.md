@@ -18,6 +18,22 @@ login. The request accepts a diet (`veg`, `jain`, `eggetarian`, or `nonveg`),
 allergen list, supported city, and non-negative budget. It returns a bearer
 token that expires after 60 days; only its SHA-256 hash is stored.
 
+## Restaurant API
+
+Both endpoints require `diet` and `city`. `allergens` can be repeated, and
+`budget` defaults to `500`. Restaurant search also accepts an optional `text`
+filter. Valid diets are `veg`, `jain`, `eggetarian`, and `nonveg`.
+
+```text
+GET /api/restaurants?diet=veg&city=Bengaluru&budget=500&allergens=peanut
+GET /api/restaurants/R007/menu?diet=veg&city=Bengaluru&allergens=peanut
+```
+
+The restaurant list returns safe dish matches; the menu includes dishes with
+their safety flags. Unknown cities and invalid profile values return `422`;
+the menu endpoint returns `404` for unknown restaurants or restaurants outside
+the requested city. Restaurant descriptions are not included in either response.
+
 ## Database setup
 
 From the `backend` directory, with `DATABASE_URL` configured:

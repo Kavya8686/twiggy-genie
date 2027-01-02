@@ -74,7 +74,7 @@ def test_eval_token_creates_user_and_profile(client_and_sessions, diet: str) -> 
     profile = next(record for record in session.added if isinstance(record, Profile))
     assert user.is_eval is True
     assert profile.diet == diet
-    assert profile.allergens == ["dairy", "peanut", "egg", "soy", "tree_nut"]
+    assert profile.allergens == ["dairy", "egg", "peanut", "soy", "tree_nut"]
     assert profile.city == "Bengaluru"
     assert (profile.lat, profile.lng) == (12.9716, 77.5946)
     assert profile.budget == 500
@@ -91,6 +91,7 @@ def test_eval_token_creates_user_and_profile(client_and_sessions, diet: str) -> 
     ("field", "value"),
     [
         ("diet", "paleo"),
+        ("diet", "vegan"),
         ("city", "London"),
         ("budget", -1),
     ],

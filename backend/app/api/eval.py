@@ -9,15 +9,14 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pwdlib import PasswordHash
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import (
     city_center_coordinates,
-    validate_allergens,
     validate_city,
-    validate_diet,
 )
+from app.core.policy import Profile as SafetyProfile
 from app.db.models import ApiToken, Profile, User
 from app.db.session import get_db_session
 
@@ -81,15 +80,19 @@ async def create_eval_token(
     enforce_eval_rate_limit(request.client.host if request.client else None)
 
     try:
-        diet = validate_diet(payload.diet)
-        if diet not in EVAL_DIETS:
-            raise ValueError("invalid diet")
-        allergens = validate_allergens(payload.allergens)
         city = validate_city(payload.city)
         if city is None:
             raise ValueError("invalid city")
+        safe_profile = SafetyProfile(
+            diet=payload.diet,
+            allergens=payload.allergens,
+            city=city,
+            budget=payload.budget,
+        )
+        if safe_profile.diet not in EVAL_DIETS:
+            raise ValueError("invalid diet")
         lat, lng = city_center_coordinates(city)
-    except ValueError as error:
+    except (ValidationError, ValueError) as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(error),
@@ -106,8 +109,8 @@ async def create_eval_token(
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     profile = Profile(
         user_id=user_id,
-        diet=diet,
-        allergens=allergens,
+        diet=safe_profile.diet,
+        allergens=safe_profile.allergens,
         city=city,
         lat=lat,
         lng=lng,
