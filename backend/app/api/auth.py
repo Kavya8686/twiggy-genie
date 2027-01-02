@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Annotated
 from uuid import UUID
 
@@ -10,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import Profile, User
+from app.db.models import ApiToken, Profile, User
 from app.db.session import get_db_session
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -149,3 +150,32 @@ async def get_current_user(
             detail="Not authenticated",
         )
     return user
+
+
+async def get_user_and_profile_from_bearer(
+    token: str | None,
+    db: AsyncSession,
+) -> tuple[User, Profile]:
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Not authenticated",
+    )
+    if not token:
+        raise unauthorized
+
+    token_hash = sha256(token.encode("utf-8")).hexdigest()
+    api_token = await db.get(ApiToken, token_hash)
+    if api_token is None or api_token.revoked_at is not None:
+        raise unauthorized
+
+    expires_at = api_token.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at <= datetime.now(UTC):
+        raise unauthorized
+
+    user = await db.get(User, api_token.user_id)
+    profile = await db.get(Profile, api_token.user_id)
+    if user is None or profile is None:
+        raise unauthorized
+    return user, profile
